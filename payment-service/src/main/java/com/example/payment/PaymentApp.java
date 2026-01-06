@@ -46,11 +46,12 @@ public class PaymentApp {
     public void generateData() {
         Random r = new Random();
         Faker faker = new Faker();
-        for (int i = 0; i < 100; i++) {
-            int count = r.nextInt();
+        // generate 20 customers with random amount available
+        for (int i = 0; i < 20; i++) {
+            int count = r.nextInt(1000);
             Customer customer = new Customer(null, faker.name().fullName(), count, 0);
             customerRepository.save(customer);
-;        }
+        }
     }
 
 }
