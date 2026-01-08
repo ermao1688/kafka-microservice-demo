@@ -27,8 +27,8 @@ public class OrderGeneratorService {
         for (int i = 0; i < 100; i++) {
             int x = RAND.nextInt(5) + 1;
             Order o = new Order(id.incrementAndGet(),
-                    RAND.nextLong(100) + 1,
-                    RAND.nextLong(100) + 1,
+                    RAND.nextLong(20) + 1,    // customerId: 1-20 (matches PaymentApp)
+                    RAND.nextLong(100) + 1,   // productId: 1-100 (subset of 1000 products)
                     "NEW");
             o.setPrice(100 * x);
             o.setProductCount(x);
