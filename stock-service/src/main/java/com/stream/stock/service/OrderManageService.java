@@ -24,7 +24,7 @@ public class OrderManageService {
 
     public void reserve(Order order) {
         Product product = productRepository.findById(order.getProductId()).orElseThrow();
-        LOG.info("Found in reserve(): {}", product);
+        LOG.info("Found in reserve()_1: {}", product);
         if (order.getStatus().equals("NEW")) {
             if (order.getProductCount() < product.getAvailableItems()) {
                 product.setReservedItems(product.getReservedItems() + order.getProductCount());
@@ -33,13 +33,22 @@ public class OrderManageService {
                 productRepository.save(product);
             }
         }
-        kafkaTemplate.send("stock-orders", order.getId(), order);
+        kafkaTemplate.send("stock-orders", order.getId(), order)
+            .whenComplete((result, ex) -> {
+                if (ex == null) {
+                    LOG.info("Sent to stock-orders: Order ID {} → partition {} at offset {}", 
+                        order.getId(), 
+                        result.getRecordMetadata().partition(),
+                        result.getRecordMetadata().offset());
+                }
+            });
         LOG.info("Sent in reserve(): {}", order);
+        LOG.info("Found in reserve()_2: {}", product);
     }
 
     public void confirm(Order order) {
         Product product = productRepository.findById(order.getProductId()).orElseThrow();
-        LOG.info("Found in confirm(): {}", product);
+        LOG.info("Found in confirm()_1: {}", product);
         if (order.getStatus().equals("CONFIRMED")) {
             product.setReservedItems(product.getReservedItems() - order.getProductCount());
             productRepository.save(product);
@@ -48,5 +57,6 @@ public class OrderManageService {
             product.setAvailableItems(product.getAvailableItems() + order.getProductCount());
             productRepository.save(product);
         }
+        LOG.info("Found in confirm()_2: {}", product);
     }
 }

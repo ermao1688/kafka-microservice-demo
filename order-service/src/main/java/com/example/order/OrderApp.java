@@ -43,10 +43,13 @@ public class OrderApp {
 				.build();
 	}
 
+	// IMPORTANT: All these topics MUST have the same number of partitions
+	// because they are joined in Kafka Streams. Changing partition count
+	// will break the stream join!
 	@Bean
 	public NewTopic paymentTopic() {
 		return TopicBuilder.name("payment-orders")
-				.partitions(3)
+				.partitions(3) // Must match stock-orders and orders
 				.compact()
 				.build();
 	}

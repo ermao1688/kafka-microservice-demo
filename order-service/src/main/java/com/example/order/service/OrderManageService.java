@@ -17,7 +17,7 @@ public class OrderManageService {
         } else if (orderPayment.getStatus().equals("REJECT") && orderStock.getStatus().equals("REJECT")) {
             order.setStatus("REJECTED");
         } else if (orderPayment.getStatus().equals("REJECT") || orderStock.getStatus().equals("REJECT")) {
-            String source = orderPayment.getStatus().equals("REJECT") ? "PAYMENT" : "STOCK";
+            String source = orderPayment.getStatus().equals("REJECT") ? "payment" : "stock";
             order.setStatus("ROLLBACK");
             order.setSource(source);
         }

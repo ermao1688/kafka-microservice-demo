@@ -47,7 +47,17 @@ public class OrderController {
     @PostMapping
     public Order create(@RequestBody Order order) {
         order.setId(id.incrementAndGet());
-        kafkaTemplate.send("orders", order.getId(), order);
+        kafkaTemplate.send("orders", order.getId(), order)
+            .whenComplete((result, ex) -> {
+                if (ex == null) {
+                    LOG.info("Sent Order ID {} to partition {} at offset {}", 
+                        order.getId(), 
+                        result.getRecordMetadata().partition(),
+                        result.getRecordMetadata().offset());
+                } else {
+                    LOG.error("Failed to send order: {}", ex.getMessage());
+                }
+            });
         LOG.info("Sent in create(): {}", order);
         return order;
     }

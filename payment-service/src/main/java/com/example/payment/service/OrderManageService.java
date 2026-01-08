@@ -22,7 +22,7 @@ public class OrderManageService {
 
     public void reserve(Order order) {
         Customer customer = customerRepository.findById(order.getCustomerId()).orElseThrow();
-        LOG.info("Found in reserve(): {}", customer);
+        LOG.info("Found in reserve()_1: {}", customer);
         if (order.getPrice() < customer.getAmountAvailable()) {
             order.setStatus("ACCEPT");
             customer.setAmountReserved(customer.getAmountReserved() + order.getPrice());
@@ -32,13 +32,22 @@ public class OrderManageService {
         }
         order.setSource(SOURCE);
         customerRepository.save(customer);
-        kafkaTemplate.send("payment-orders", order.getId(), order);
+        kafkaTemplate.send("payment-orders", order.getId(), order)
+            .whenComplete((result, ex) -> {
+                if (ex == null) {
+                    LOG.info("Sent to payment-orders: Order ID {} → partition {} at offset {}", 
+                        order.getId(), 
+                        result.getRecordMetadata().partition(),
+                        result.getRecordMetadata().offset());
+                }
+            });
         LOG.info("Sent in reserve(): {}", order);
+        LOG.info("Found in reserve()_2: {}", customer);
     }
 
     public void confirm(Order order) {
         Customer customer = customerRepository.findById(order.getCustomerId()).orElseThrow();
-        LOG.info("Found in confirm(): {}", customer);
+        LOG.info("Found in confirm()_1: {}", customer);
         if (order.getStatus().equals("CONFIRMED")) {
             customer.setAmountReserved(customer.getAmountReserved() - order.getPrice());
             customerRepository.save(customer);
@@ -47,5 +56,6 @@ public class OrderManageService {
             customer.setAmountAvailable(customer.getAmountAvailable() + order.getPrice());
             customerRepository.save(customer);
         }
+        LOG.info("Found in confirm()_2: {}", customer);
     }
 }
