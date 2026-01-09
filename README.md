@@ -108,11 +108,31 @@ curl http://localhost:8080/orders
 
 ## Kafka Topics
 
-The system uses three topics:
+The system uses three main topics:
 
 - `orders` - Main order events (3 partitions, compacted)
 - `payment-orders` - Payment service responses
 - `stock-orders` - Stock service responses
+
+### Dead Letter Queue (DLQ) Topics
+
+The system implements comprehensive DLQ handling:
+
+- `orders.payment.DLQ` - Payment processing failures
+- `orders.stock.DLQ` - Stock processing failures
+- `orders.join.DLQ` - Stream join failures/timeouts
+
+**🧪 Test DLQ functionality:**
+```bash
+./create-dlq-topics.sh    # Create DLQ topics
+./quick-test-dlq.sh       # Run automated DLQ tests
+./monitor-dlq.sh          # Monitor DLQ messages
+```
+
+**📚 Learn more:**
+- [DLQ Quick Reference](DLQ-QUICK-REFERENCE.md) - Quick commands
+- [DLQ Testing Guide](DLQ-TESTING-GUIDE.md) - Comprehensive testing
+- [DLQ Overview](DLQ-OVERVIEW.md) - Architecture details
 
 ## Order Status Flow
 

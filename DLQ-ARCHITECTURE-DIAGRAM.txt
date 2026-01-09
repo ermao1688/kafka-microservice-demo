@@ -1,0 +1,289 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                    DLQ ARCHITECTURE - KAFKA MICROSERVICE DEMO                 ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                              ORDER SERVICE (8090)                            │
+│                           Kafka Streams Processor                            │
+└──────────────────────────────┬──────────────────────────────────────────────┘
+                               │
+                               │ POST /orders
+                               ▼
+                    ┌──────────────────────┐
+                    │   orders (topic)     │
+                    │   status: NEW        │
+                    └──────────┬───────────┘
+                               │
+                ┌──────────────┴──────────────┐
+                │                             │
+                ▼                             ▼
+    ┌───────────────────────┐     ┌───────────────────────┐
+    │  payment-orders       │     │   stock-orders        │
+    │  (topic)              │     │   (topic)             │
+    └───────────┬───────────┘     └───────────┬───────────┘
+                │                             │
+                ▼                             ▼
+    ┌───────────────────────┐     ┌───────────────────────┐
+    │  PAYMENT SERVICE      │     │   STOCK SERVICE       │
+    │  (8091)               │     │   (8092)              │
+    │  @KafkaListener       │     │   @KafkaListener      │
+    └───────────┬───────────┘     └───────────┬───────────┘
+                │                             │
+                │                             │
+         ┌──────┴──────┐               ┌──────┴──────┐
+         │             │               │             │
+         ▼             ▼               ▼             ▼
+    ┌────────┐   ┌──────────┐    ┌────────┐   ┌──────────┐
+    │SUCCESS │   │  ERROR   │    │SUCCESS │   │  ERROR   │
+    └────┬───┘   └─────┬────┘    └────┬───┘   └─────┬────┘
+         │             │               │             │
+         │             │               │             │
+         │      ┌──────▼──────┐        │      ┌──────▼──────┐
+         │      │   DLQ       │        │      │   DLQ       │
+         │      │  Wrapper    │        │      │  Wrapper    │
+         │      └──────┬──────┘        │      └──────┬──────┘
+         │             │               │             │
+         │             ▼               │             ▼
+         │      ┌─────────────────┐   │      ┌─────────────────┐
+         │      │orders.payment   │   │      │orders.stock     │
+         │      │     .DLQ        │   │      │     .DLQ        │
+         │      └─────────┬───────┘   │      └─────────────────┘
+         │                │           │
+         │                ▼           │
+         │      ┌─────────────────┐   │
+         │      │ DLQRetryService │   │
+         │      │  (Exponential   │   │
+         │      │   Backoff)      │   │
+         │      └─────────────────┘   │
+         │                            │
+         └──────────┬─────────────────┘
+                    │
+                    ▼
+         ┌──────────────────────┐
+         │  payment-orders      │
+         │  (published)         │
+         └──────────┬───────────┘
+                    │
+                    └──────────┐
+                               │
+                    ┌──────────▼───────────┐
+                    │  ORDER SERVICE       │
+                    │  Kafka Streams       │
+                    │  JOIN (10s window)   │
+                    └──────────┬───────────┘
+                               │
+                    ┌──────────┴──────────┐
+                    │                     │
+                    ▼                     ▼
+            ┌───────────────┐     ┌───────────────┐
+            │  JOIN SUCCESS │     │  JOIN FAILED  │
+            │  (both sides) │     │  (null/timeout)│
+            └───────┬───────┘     └───────┬───────┘
+                    │                     │
+                    ▼                     ▼
+            ┌───────────────┐     ┌───────────────┐
+            │   orders      │     │orders.join    │
+            │   (topic)     │     │    .DLQ       │
+            │ CONFIRMED/    │     └───────────────┘
+            │  ROLLBACK     │
+            └───────────────┘
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                              DLQ MESSAGE FLOW                                 ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+1. CONSUMER-LEVEL DLQ (Payment/Stock Services)
+   ┌─────────────────────────────────────────────────────────────┐
+   │ Message → Consumer → Try-Catch → Exception → DLQ Wrapper    │
+   │                                                              │
+   │ DLQ Message Contains:                                        │
+   │   • Original Order                                           │
+   │   • Error Message                                            │
+   │   • Error Class                                              │
+   │   • Timestamp                                                │
+   │   • Retry Count                                              │
+   │   • Service Name                                             │
+   └─────────────────────────────────────────────────────────────┘
+
+2. STREAM-LEVEL DLQ (Order Service)
+   ┌─────────────────────────────────────────────────────────────┐
+   │ Payment Stream ──┐                                           │
+   │                  ├─→ LEFT JOIN → Split → Branch             │
+   │ Stock Stream ────┘                                           │
+   │                                                              │
+   │ Branch Logic:                                                │
+   │   • v != null → success → orders topic                      │
+   │   • v == null → dlq → orders.join.DLQ                       │
+   └─────────────────────────────────────────────────────────────┘
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                              RETRY MECHANISM                                  ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+    ┌─────────────────┐
+    │ Initial Failure │
+    └────────┬────────┘
+             │
+             ▼
+    ┌─────────────────┐
+    │ Send to DLQ     │
+    │ (retry=0)       │
+    └────────┬────────┘
+             │
+             ▼
+    ┌─────────────────┐
+    │ DLQRetryService │
+    │ Consumes        │
+    └────────┬────────┘
+             │
+             ▼
+    ┌─────────────────┐
+    │ Wait 1s         │
+    │ Retry #1        │
+    └────────┬────────┘
+             │
+        ┌────┴────┐
+        │         │
+        ▼         ▼
+    SUCCESS    FAILURE
+        │         │
+        │         ▼
+        │    ┌─────────────────┐
+        │    │ Send to DLQ     │
+        │    │ (retry=1)       │
+        │    └────────┬────────┘
+        │             │
+        │             ▼
+        │    ┌─────────────────┐
+        │    │ Wait 2s         │
+        │    │ Retry #2        │
+        │    └────────┬────────┘
+        │             │
+        │        ┌────┴────┐
+        │        │         │
+        │        ▼         ▼
+        │    SUCCESS    FAILURE
+        │        │         │
+        │        │         ▼
+        │        │    ┌─────────────────┐
+        │        │    │ Send to DLQ     │
+        │        │    │ (retry=2)       │
+        │        │    └────────┬────────┘
+        │        │             │
+        │        │             ▼
+        │        │    ┌─────────────────┐
+        │        │    │ Wait 4s         │
+        │        │    │ Retry #3        │
+        │        │    └────────┬────────┘
+        │        │             │
+        │        │        ┌────┴────┐
+        │        │        │         │
+        │        │        ▼         ▼
+        │        │    SUCCESS    FAILURE
+        │        │        │         │
+        │        │        │         ▼
+        │        │        │    ┌─────────────────┐
+        │        │        │    │ Max Retries     │
+        │        │        │    │ Reached         │
+        │        │        │    └────────┬────────┘
+        │        │        │             │
+        │        │        │             ▼
+        │        │        │    ┌─────────────────┐
+        │        │        │    │ Permanent DLQ   │
+        │        │        │    │ / Alert         │
+        │        │        │    └─────────────────┘
+        │        │        │
+        └────────┴────────┘
+                 │
+                 ▼
+        ┌─────────────────┐
+        │ Order Processed │
+        └─────────────────┘
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                           TESTING SCENARIOS                                   ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Scenario 1: Invalid Customer
+────────────────────────────
+Order → Payment Service → NoSuchElementException → orders.payment.DLQ
+
+Scenario 2: Invalid Product
+────────────────────────────
+Order → Stock Service → NoSuchElementException → orders.stock.DLQ
+
+Scenario 3: Orphaned Payment Order
+───────────────────────────────────
+Payment Order → No Stock Order → Join Timeout (10s) → orders.join.DLQ
+
+Scenario 4: Database Connection Error
+──────────────────────────────────────
+Order → Payment Service → SQLException → orders.payment.DLQ → Retry
+
+Scenario 5: Both Services Fail
+───────────────────────────────
+Order → Payment DLQ + Stock DLQ → Both services send to respective DLQs
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                          MONITORING COMMANDS                                  ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Setup:
+  ./create-dlq-topics.sh          Create all DLQ topics
+
+Testing:
+  ./quick-test-dlq.sh             Run automated test suite
+  ./test-dlq-scenarios.sh         Interactive test menu
+
+Monitoring:
+  ./monitor-dlq.sh                Real-time DLQ consumption
+  ./check-dlq-stats.sh            Show DLQ statistics
+
+Manual:
+  rpk topic list | grep DLQ       List DLQ topics
+  rpk topic consume <topic>       Consume from specific DLQ
+  rpk topic describe <topic>      Show topic details
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                           KEY COMPONENTS                                      ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Files Modified:
+  ✓ payment-service/.../PaymentApp.java         (DLQ handling)
+  ✓ order-service/.../OrderApp.java             (Stream DLQ)
+  ✓ base-domain/.../OrderDLQWrapper.java        (DLQ message)
+  ✓ payment-service/.../DLQRetryService.java    (Retry logic)
+
+Scripts Created:
+  ✓ create-dlq-topics.sh                        (Topic creation)
+  ✓ quick-test-dlq.sh                           (Quick test)
+  ✓ test-dlq-scenarios.sh                       (Test scenarios)
+  ✓ monitor-dlq.sh                              (Monitoring)
+  ✓ check-dlq-stats.sh                          (Statistics)
+
+Documentation:
+  ✓ DLQ-QUICK-REFERENCE.md                      (Quick ref)
+  ✓ DLQ-TESTING-GUIDE.md                        (Testing)
+  ✓ DLQ-OVERVIEW.md                             (Architecture)
+  ✓ DLQ-IMPLEMENTATION-SUMMARY.md               (Summary)
+  ✓ DLQ-ARCHITECTURE-DIAGRAM.txt                (This file)
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                              QUICK START                                      ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+  1. ./start-kafka.sh
+  2. ./create-dlq-topics.sh
+  3. Start services (order, payment, stock)
+  4. ./quick-test-dlq.sh
+  5. ./monitor-dlq.sh
+
+That's it! Your DLQ is ready to handle failures gracefully.
+
+
