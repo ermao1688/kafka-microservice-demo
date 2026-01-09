@@ -2,6 +2,7 @@ package com.example.order;
 
 import com.example.order.service.OrderManageService;
 import com.stream.base.domain.Order;
+import com.stream.base.domain.OrderDLQWrapper;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.streams.StreamsBuilder;
@@ -16,12 +17,12 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.kafka.annotation.EnableKafkaStreams;
 import org.springframework.kafka.config.TopicBuilder;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.serializer.JsonSerde;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.web.client.RestTemplate;
 
 import java.time.Duration;
-import java.util.Map;
 
 @SpringBootApplication
 @EnableAsync
@@ -31,6 +32,9 @@ public class OrderApp {
 
 	@Autowired
 	private OrderManageService orderManageService;
+
+	@Autowired
+	private KafkaTemplate<Long, OrderDLQWrapper> kafkaTemplate;
 
 	public static void main(String[] args) {
 		SpringApplication.run(OrderApp.class, args);
@@ -101,39 +105,83 @@ public class OrderApp {
 		KStream<Long, Order> paymentStream = builder.stream("payment-orders", Consumed.with(Serdes.Long(), orderJsonSerde));
 		KStream<Long, Order> stockStream = builder.stream("stock-orders", Consumed.with(Serdes.Long(), orderJsonSerde));
 
-		// Join with error handling
-		Map<String,KStream<Long,Order>> branches = paymentStream
-			.leftJoin(stockStream, 
+		// Join with error handling - using outerJoin to catch orphaned messages
+		// We'll mark orphaned orders with a special status "__DLQ__" so we can filter them later
+		KStream<Long, Order> joinedStream = paymentStream
+			.outerJoin(stockStream, 
 				(payment, stock) -> {
 					try {
-						if (stock == null) {
-							LOG.warn("No matching stock order for payment order {}", payment.getId());
-							return null; // Will be filtered to DLQ
+						// Case 1: Both payment and stock exist
+						if (payment != null && stock != null) {
+							return orderManageService.confirm(payment, stock);
 						}
-						return orderManageService.confirm(payment, stock);
+						// Case 2: Only payment exists (stock failed/missing) - mark for DLQ
+						if (payment != null && stock == null) {
+							LOG.warn("No matching stock order for payment order {} - routing to DLQ", payment.getId());
+							// Mark this order for DLQ by setting a special status
+							payment.setStatus("__DLQ__");
+							payment.setSource("payment-only"); // Track which side failed
+							return payment;
+						}
+						// Case 3: Only stock exists (payment failed/missing) - mark for DLQ
+						if (payment == null && stock != null) {
+							LOG.warn("No matching payment order for stock order {} - routing to DLQ", stock.getId());
+							stock.setStatus("__DLQ__");
+							stock.setSource("stock-only");
+							return stock;
+						}
+						// Case 4: Both null (shouldn't happen)
+						return null;
 					} catch (Exception e) {
-						LOG.error("Error in join() for order {}: {}", payment.getId(), e.getMessage(), e);
-						return null; // Will be filtered to DLQ
+						LOG.error("Error in join() for order: {}", e.getMessage(), e);
+						if (payment != null) {
+							payment.setStatus("__DLQ__");
+							payment.setSource("error");
+							return payment;
+						}
+						return null;
 					}
 				},
-				JoinWindows.ofTimeDifferenceWithNoGrace(Duration.ofSeconds(10)),
-				StreamJoined.with(Serdes.Long(), orderJsonSerde, orderJsonSerde))
-		.split()
-		.branch((k, v) -> v != null, Branched.as("success"))
-		.branch((k, v) -> v == null, Branched.as("dlq"))
-		.noDefaultBranch();
-		
-		// Successful orders
-		KStream<Long, Order> successStream = branches.get("success");
-		if (successStream != null) {
-			successStream.peek((k, o) -> LOG.info("Successfully processed order {}", o)).to("orders");
-		}
+				JoinWindows.ofTimeDifferenceAndGrace(Duration.ofSeconds(10), Duration.ofSeconds(5)),
+				StreamJoined.with(Serdes.Long(), orderJsonSerde, orderJsonSerde));
 
-		// Failed orders to DLQ
-		KStream<Long, Order> dlqStream = branches.get("dlq");
-		if (dlqStream != null) {
-			dlqStream.peek((k, o) -> LOG.warn("Sent to DLQ: key={}", k)).to("orders.join.DLQ");
-		}
+		// Process DLQ orders separately before filtering  
+		joinedStream.foreach((k, v) -> {
+			if (v != null && "__DLQ__".equals(v.getStatus())) {
+				LOG.warn("Detected DLQ order: key={}, id={}, source={}", k, v.getId(), v.getSource());
+				
+				// Create DLQ wrapper
+				OrderDLQWrapper wrapper = new OrderDLQWrapper();
+				wrapper.setOriginalOrder(v);
+				wrapper.setErrorMessage("No matching " + 
+					(v.getSource().equals("payment-only") ? "stock" : "payment") + 
+					" order found within join window");
+				wrapper.setErrorClass("JoinTimeoutException");
+				wrapper.setTimestamp(System.currentTimeMillis());
+				wrapper.setRetryCount(0);
+				wrapper.setService("order-service");
+				wrapper.setOriginalTopic(v.getSource().equals("payment-only") ? "payment-orders" : "stock-orders");
+				
+				// Send to DLQ using kafkaTemplate
+				LOG.warn("Sending to DLQ: Order ID {}, Error: {}", 
+					wrapper.getOriginalOrder().getId(), wrapper.getErrorMessage());
+				kafkaTemplate.send("orders.join.DLQ", k, wrapper)
+					.whenComplete((result, ex) -> {
+						if (ex != null) {
+							LOG.error("Failed to send to DLQ for order {}: {}", v.getId(), ex.getMessage());
+						} else {
+							LOG.info("Successfully sent to DLQ for order {}", v.getId());
+						}
+					});
+			}
+		});
+
+		// Filter out DLQ orders and send successful ones to output topic
+		KStream<Long, Order> successStream = joinedStream
+			.filter((k, v) -> v != null && !"__DLQ__".equals(v.getStatus()))
+			.peek((k, o) -> LOG.info("Successfully processed order {}", o));
+		
+		successStream.to("orders");
 
 		return successStream;
 	}

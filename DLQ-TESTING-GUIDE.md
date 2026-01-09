@@ -119,24 +119,55 @@ curl -X POST http://localhost:8080/orders \
 ### Scenario 4: Join Timeout (Orphaned Order)
 **Purpose**: Test Kafka Streams DLQ when one side of join is missing.
 
-**Method 1**: Produce only payment order (no stock order)
+**Important**: First ensure DLQ topics are created:
 ```bash
-echo '{"id":999,"customerId":1,"productId":1,"productCount":5,"price":100,"status":"ACCEPT","source":"payment"}' | \
-podman exec -i redpanda rpk topic produce payment-orders \
-  --brokers localhost:61429 \
-  --key "999" \
-  --partition 0
+./create-dlq-topics.sh
 ```
+
+**Method 1**: Create orphaned payment order (no matching stock order)
+
+⚠️ **Note**: Due to key serialization requirements (Long vs String), this test is challenging with rpk. 
+The recommended approach is to trigger a real order that only succeeds in one service.
+
+**Simplified Test** - Create order with invalid product (payment succeeds, stock fails):
+```bash
+# This will create an order where payment succeeds but stock rejects
+curl -X POST http://localhost:8080/orders \
+  -H "Content-Type: application/json" \
+  -d '{
+    "customerId": 1,
+    "productId": 999999,
+    "productCount": 1000000,
+    "price": 50,
+    "status": "NEW"
+  }'
+```
+
+**What happens**:
+- Payment service: ACCEPT (customer has funds)
+- Stock service: Product doesn't exist or insufficient stock → REJECT or no response
+- Order service: One side missing/rejected → may timeout → DLQ
 
 **Expected Result**:
 - After 10-15 seconds (join window expires)
-- Order service logs: "No matching stock order"
+- Order service logs: "No matching stock order" or null value detected
 - Message sent to `orders.join.DLQ`
 
 **Verification**:
 ```bash
 # Wait 15 seconds, then check
 ./monitor-dlq.sh  # Select option 3
+
+# Check order service logs
+# Look for "Sent to DLQ" messages
+```
+
+**Alternative**: If you need to produce directly to Kafka, stop the services and clean state first:
+```bash
+# 1. Stop all services
+# 2. Clean stream state: rm -rf /tmp/kafka-streams/*
+# 3. Reset consumer group: podman exec redpanda rpk group delete orders --brokers localhost:61429
+# 4. Restart services
 ```
 
 ---
