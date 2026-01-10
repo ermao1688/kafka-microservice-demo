@@ -14,12 +14,15 @@ get_message_count() {
     local topic=$1
     echo -n "Checking $topic... "
     
-    # Get high water marks for all partitions
-    podman exec redpanda rpk topic describe "$topic" \
-        --brokers "$KAFKA_BROKER" 2>/dev/null | \
-        grep -E "PARTITION|[0-9]" | \
-        tail -n +2 | \
-        awk '{sum+=$4} END {print "Messages:", sum}'
+    # Try to consume from the beginning and count messages (with timeout)
+    # This uses --num with a large number and --offset start to count all messages
+    local count=$(timeout 2s podman exec redpanda rpk topic consume "$topic" \
+        --brokers "$KAFKA_BROKER" \
+        --offset start \
+        --num 10000 \
+        --format '%p\n' 2>/dev/null | wc -l)
+    
+    echo "Messages: $count"
 }
 
 # Check all DLQ topics
