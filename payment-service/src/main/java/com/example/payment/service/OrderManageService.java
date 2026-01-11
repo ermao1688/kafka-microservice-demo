@@ -8,6 +8,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
+
 @Service
 public class OrderManageService {
     private static final String SOURCE = "payment";
@@ -23,10 +25,20 @@ public class OrderManageService {
     public void reserve(Order order) {
         Customer customer = customerRepository.findById(order.getCustomerId()).orElseThrow();
         LOG.info("Found in reserve()_1: {}", customer);
-        if (order.getPrice() < customer.getAmountAvailable()) {
+        
+        // Use totalAmount from price snapshot if available, otherwise fallback to deprecated price field
+        BigDecimal orderAmount;
+        if (order.getTotalAmount() != null) {
+            orderAmount = order.getTotalAmount();
+        } else {
+            // Fallback for backward compatibility
+            orderAmount = BigDecimal.valueOf(order.getPrice());
+        }
+        
+        if (orderAmount.compareTo(BigDecimal.valueOf(customer.getAmountAvailable())) <= 0) {
             order.setStatus("ACCEPT");
-            customer.setAmountReserved(customer.getAmountReserved() + order.getPrice());
-            customer.setAmountAvailable(customer.getAmountAvailable() - order.getPrice());
+            customer.setAmountReserved(customer.getAmountReserved() + orderAmount.intValue());
+            customer.setAmountAvailable(customer.getAmountAvailable() - orderAmount.intValue());
         } else {
             order.setStatus("REJECT");
         }
@@ -48,12 +60,22 @@ public class OrderManageService {
     public void confirm(Order order) {
         Customer customer = customerRepository.findById(order.getCustomerId()).orElseThrow();
         LOG.info("Found in confirm()_1: {}", customer);
+        
+        // Use totalAmount from price snapshot if available, otherwise fallback to deprecated price field
+        BigDecimal orderAmount;
+        if (order.getTotalAmount() != null) {
+            orderAmount = order.getTotalAmount();
+        } else {
+            // Fallback for backward compatibility
+            orderAmount = BigDecimal.valueOf(order.getPrice());
+        }
+        
         if (order.getStatus().equals("CONFIRMED")) {
-            customer.setAmountReserved(customer.getAmountReserved() - order.getPrice());
+            customer.setAmountReserved(customer.getAmountReserved() - orderAmount.intValue());
             customerRepository.save(customer);
         } else if (order.getStatus().equals("ROLLBACK") && !order.getSource().equals(SOURCE)) {
-            customer.setAmountReserved(customer.getAmountReserved() - order.getPrice());
-            customer.setAmountAvailable(customer.getAmountAvailable() + order.getPrice());
+            customer.setAmountReserved(customer.getAmountReserved() - orderAmount.intValue());
+            customer.setAmountAvailable(customer.getAmountAvailable() + orderAmount.intValue());
             customerRepository.save(customer);
         }
         LOG.info("Found in confirm()_2: {}", customer);

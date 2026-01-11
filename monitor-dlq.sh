@@ -12,9 +12,10 @@ echo "Select which DLQ to monitor:"
 echo "1) orders.payment.DLQ"
 echo "2) orders.stock.DLQ"
 echo "3) orders.join.DLQ"
-echo "4) All DLQ topics"
+echo "4) orders.delivery.DLQ"
+echo "5) All DLQ topics"
 echo ""
-read -p "Enter choice [1-4]: " choice
+read -p "Enter choice [1-5]: " choice
 
 case $choice in
     1)
@@ -27,12 +28,15 @@ case $choice in
         TOPIC="orders.join.DLQ"
         ;;
     4)
+        TOPIC="orders.delivery.DLQ"
+        ;;
+    5)
         echo ""
         echo "Monitoring all DLQ topics (press Ctrl+C to stop)..."
         echo "=================================================="
         podman exec -it redpanda rpk topic consume \
             --brokers "$KAFKA_BROKER" \
-            "orders.payment.DLQ|orders.stock.DLQ|orders.join.DLQ" \
+            orders.payment.DLQ orders.stock.DLQ orders.join.DLQ orders.delivery.DLQ \
             --format json
         exit 0
         ;;

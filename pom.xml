@@ -17,5 +17,7 @@
     <module>base-domain</module>
     <module>payment-service</module>
     <module>stock-service</module>
+    <module>price-service</module>
+    <module>delivery-service</module>
   </modules>
 </project>

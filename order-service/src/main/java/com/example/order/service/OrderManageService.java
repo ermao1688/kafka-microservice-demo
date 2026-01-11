@@ -12,6 +12,13 @@ public class OrderManageService {
                 orderPayment.getProductId(),
                 orderPayment.getProductCount(),
                 orderPayment.getPrice());
+        
+        // Preserve price snapshot from payment order (immutable)
+        if (orderPayment.getPriceSnapshot() != null) {
+            order.setPriceSnapshot(orderPayment.getPriceSnapshot());
+            order.setTotalAmount(orderPayment.getTotalAmount());
+        }
+        
         if (orderPayment.getStatus().equals("ACCEPT") && orderStock.getStatus().equals("ACCEPT")) {
             order.setStatus("CONFIRMED");
         } else if (orderPayment.getStatus().equals("REJECT") && orderStock.getStatus().equals("REJECT")) {

@@ -4,11 +4,13 @@ A multi-module Maven microservices project demonstrating distributed transaction
 
 ## Architecture
 
-This project implements an event-driven order processing system with three microservices:
+This project implements an event-driven order processing system with five microservices:
 
 - **order-service** (port: 8080) - Order orchestration using Kafka Streams
 - **payment-service** (port: 8091) - Payment processing and customer accounts
 - **stock-service** (port: 8092) - Inventory management
+- **price-service** (port: 8093) - **NEW** - Price management with versioning and discounts
+- **delivery-service** (port: 8094) - **NEW** - Order fulfillment and delivery tracking
 
 ### Saga Pattern Implementation
 
@@ -52,7 +54,7 @@ mvn clean install
 
 ### 3. Start the Microservices
 
-Open three terminal windows:
+Open five terminal windows:
 
 **Terminal 1 - Order Service:**
 ```bash
@@ -69,6 +71,18 @@ mvn spring-boot:run
 **Terminal 3 - Stock Service:**
 ```bash
 cd stock-service
+mvn spring-boot:run
+```
+
+**Terminal 4 - Price Service:**
+```bash
+cd price-service
+mvn spring-boot:run
+```
+
+**Terminal 5 - Delivery Service:**
+```bash
+cd delivery-service
 mvn spring-boot:run
 ```
 
@@ -111,8 +125,11 @@ curl http://localhost:8080/orders
 The system uses three main topics:
 
 - `orders` - Main order events (3 partitions, compacted)
-- `payment-orders` - Payment service responses
-- `stock-orders` - Stock service responses
+- `payment-orders` - Payment service responses (3 partitions)
+- `stock-orders` - Stock service responses (3 partitions)
+
+**New topics:**
+- `price-updates` - Price change events (3 partitions)
 
 ### Dead Letter Queue (DLQ) Topics
 
@@ -121,10 +138,12 @@ The system implements comprehensive DLQ handling:
 - `orders.payment.DLQ` - Payment processing failures
 - `orders.stock.DLQ` - Stock processing failures
 - `orders.join.DLQ` - Stream join failures/timeouts
+- `orders.delivery.DLQ` - **NEW** - Delivery processing failures
 
 **🧪 Test DLQ functionality:**
 ```bash
 ./create-dlq-topics.sh    # Create DLQ topics
+./create-price-topics.sh  # Create price and delivery topics
 ./quick-test-dlq.sh       # Run automated DLQ tests
 ./monitor-dlq.sh          # Monitor DLQ messages
 ```
@@ -133,6 +152,7 @@ The system implements comprehensive DLQ handling:
 - [DLQ Quick Reference](DLQ-QUICK-REFERENCE.md) - Quick commands
 - [DLQ Testing Guide](DLQ-TESTING-GUIDE.md) - Comprehensive testing
 - [DLQ Overview](DLQ-OVERVIEW.md) - Architecture details
+- [Price & Delivery Architecture](PRICE-DELIVERY-ARCHITECTURE.md) - **NEW** - Price and Delivery services
 
 ## Order Status Flow
 
@@ -152,22 +172,34 @@ NEW → REJECT (one/both services) → REJECTED or ROLLBACK
 
 ```
 kafka-microservice-demo/
-├── base-domain/              # Shared domain models (Order class)
+├── base-domain/              # Shared domain models (Order, Price, Delivery classes)
 ├── order-service/            # Kafka Streams orchestrator
 │   ├── OrderApp.java         # Stream topology & topic definitions
 │   ├── OrderController.java  # REST API endpoints
-│   ├── OrderGeneratorService.java  # Test data generation
+│   ├── OrderGeneratorService.java  # Test data generation (uses Price Service)
 │   └── OrderManageService.java     # Saga coordination logic
 ├── payment-service/          # Payment processing
 │   ├── PaymentApp.java       # Kafka consumer
 │   ├── Customer.java         # JPA entity
 │   ├── CustomerRepository.java
+│   └── OrderManageService.java     # Reserve/confirm logic (uses price snapshots)
+├── stock-service/            # Inventory management
+│   ├── StockApp.java         # Kafka consumer
+│   ├── Product.java          # JPA entity
+│   ├── ProductRepository.java
 │   └── OrderManageService.java     # Reserve/confirm logic
-└── stock-service/            # Inventory management
-    ├── StockApp.java         # Kafka consumer
-    ├── Product.java          # JPA entity
-    ├── ProductRepository.java
-    └── OrderManageService.java     # Reserve/confirm logic
+├── price-service/            # NEW - Price management
+│   ├── PriceApp.java         # Spring Boot app with price initialization
+│   ├── PriceEntity.java      # JPA entity with versioning
+│   ├── PriceRepository.java
+│   ├── PriceManageService.java     # Price updates, discounts, markdowns
+│   └── PriceController.java        # REST API for price operations
+└── delivery-service/         # NEW - Order fulfillment
+    ├── DeliveryApp.java      # Kafka consumer (only CONFIRMED orders)
+    ├── DeliveryEntity.java   # JPA entity
+    ├── DeliveryRepository.java
+    ├── DeliveryManageService.java  # Delivery creation and status updates
+    └── DeliveryController.java     # REST API for delivery operations
 ```
 
 ## Monitoring with rpk (Optional)
