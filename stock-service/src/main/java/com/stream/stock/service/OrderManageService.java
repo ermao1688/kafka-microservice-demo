@@ -6,6 +6,8 @@ import com.stream.stock.repository.ProductRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
@@ -22,6 +24,19 @@ public class OrderManageService {
         this.kafkaTemplate = kafkaTemplate;
     }
 
+    /**
+     * Get product with caching - short TTL for inventory freshness
+     */
+    @Cacheable(value = "productStock", key = "#productId", unless = "#result == null")
+    public Product getProduct(Long productId) {
+        LOG.info("Cache MISS - Fetching product from DB: {}", productId);
+        return productRepository.findById(productId).orElseThrow();
+    }
+
+    /**
+     * Reserve product inventory - invalidate cache on update
+     */
+    @CacheEvict(value = "productStock", key = "#order.productId")
     public void reserve(Order order) {
         Product product = productRepository.findById(order.getProductId()).orElseThrow();
         LOG.info("Found in reserve()_1: {}", product);
@@ -31,6 +46,7 @@ public class OrderManageService {
                 product.setAvailableItems(product.getAvailableItems() - order.getProductCount());
                 order.setStatus("ACCEPT");
                 productRepository.save(product);
+                LOG.info("Invalidated cache for product: {}", order.getProductId());
             }
         }
         kafkaTemplate.send("stock-orders", order.getId(), order)
@@ -46,6 +62,10 @@ public class OrderManageService {
         LOG.info("Found in reserve()_2: {}", product);
     }
 
+    /**
+     * Confirm or rollback order - invalidate cache on update
+     */
+    @CacheEvict(value = "productStock", key = "#order.productId")
     public void confirm(Order order) {
         Product product = productRepository.findById(order.getProductId()).orElseThrow();
         LOG.info("Found in confirm()_1: {}", product);
@@ -58,5 +78,6 @@ public class OrderManageService {
             productRepository.save(product);
         }
         LOG.info("Found in confirm()_2: {}", product);
+        LOG.info("Invalidated cache for product: {}", order.getProductId());
     }
 }

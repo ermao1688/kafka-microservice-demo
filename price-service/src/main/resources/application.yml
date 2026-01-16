@@ -7,6 +7,27 @@ spring:
   output:
     ansi:
       enabled: always
+  
+  # Redis Configuration
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      timeout: 2000ms
+      lettuce:
+        pool:
+          max-active: 8
+          max-idle: 8
+          min-idle: 2
+          max-wait: -1ms
+  
+  # Cache Configuration
+  cache:
+    type: redis
+    redis:
+      time-to-live: 300000  # 5 minutes default
+      cache-null-values: false
+      key-prefix: "price-service:"
 
 spring.kafka:
   bootstrap-servers: 127.0.0.1:61429

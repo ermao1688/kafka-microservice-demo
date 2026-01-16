@@ -6,6 +6,9 @@ import com.stream.base.domain.Delivery;
 import com.stream.base.domain.Order;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -25,6 +28,10 @@ public class DeliveryManageService {
         this.deliveryRepository = deliveryRepository;
     }
     
+    @Caching(evict = {
+        @CacheEvict(value = "deliveryByOrder", key = "#order.id"),
+        @CacheEvict(value = "allDeliveries", allEntries = true)
+    })
     public Delivery createDelivery(Order order) {
         // Check if delivery already exists
         Optional<DeliveryEntity> existing = deliveryRepository.findByOrderId(order.getId());
@@ -49,7 +56,9 @@ public class DeliveryManageService {
         return toDelivery(saved);
     }
     
+    @Cacheable(value = "allDeliveries", unless = "#result == null || #result.isEmpty()")
     public List<Delivery> getAllDeliveries() {
+        LOG.info("Cache MISS - Fetching all deliveries from DB");
         return deliveryRepository.findAll().stream()
             .map(this::toDelivery)
             .collect(Collectors.toList());
@@ -59,10 +68,16 @@ public class DeliveryManageService {
         return deliveryRepository.findById(id).map(this::toDelivery);
     }
     
+    @Cacheable(value = "deliveryByOrder", key = "#orderId", unless = "#result == null || !#result.isPresent()")
     public Optional<Delivery> getDeliveryByOrderId(Long orderId) {
+        LOG.info("Cache MISS - Fetching delivery for order {} from DB", orderId);
         return deliveryRepository.findByOrderId(orderId).map(this::toDelivery);
     }
     
+    @Caching(evict = {
+        @CacheEvict(value = "deliveryByOrder", allEntries = true),
+        @CacheEvict(value = "allDeliveries", allEntries = true)
+    })
     public Delivery updateStatus(Long id, String newStatus) {
         DeliveryEntity delivery = deliveryRepository.findById(id)
             .orElseThrow(() -> new RuntimeException("Delivery not found: " + id));
@@ -70,7 +85,7 @@ public class DeliveryManageService {
         delivery.setStatus(newStatus);
         DeliveryEntity saved = deliveryRepository.save(delivery);
         
-        LOG.info("Updated delivery {} status to {}", id, newStatus);
+        LOG.info("Updated delivery {} status to {} and invalidated caches", id, newStatus);
         return toDelivery(saved);
     }
     
